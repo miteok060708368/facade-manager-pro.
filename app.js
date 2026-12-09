@@ -1,0 +1,157 @@
+/* FACADE MANAGER PRO v1.0 */
+const DEFAULT_SETTINGS={incomeRate:280,crewRate:260,currency:"MDL",language:"ru",autoBackup:true};
+const STAGES=["Монтаж/демонтаж лесов","Утепление","Дюбелирование","Шлифовка","Чернение","Армировка / сетка","Выравнивание правилом","Финишный слой","Грунтовка","Декоративная штукатурка (тинк)","Мойка окон","Прочие работы"];
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const money=n=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(Number(n)||0)+" MDL";
+const num=n=>Math.max(0,Number(n)||0), id=()=>crypto.randomUUID(), today=()=>new Date().toISOString().slice(0,10);
+let page="dashboard", cache={projects:[],workers:[],worklogs:[],payments:[],settings:DEFAULT_SETTINGS};
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function toast(s){const t=$("#toast");t.textContent=s;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2400);}
+async function refresh(){
+  for(const k of ["projects","workers","worklogs","payments"]) cache[k]=await DB.all(k);
+  const saved=await DB.get("settings","main");cache.settings={...DEFAULT_SETTINGS,...(saved?.value||{})};
+  render();
+}
+async function persist(store,obj){await DB.put(store,obj);if(store!=="backups"&&cache.settings.autoBackup) await DB.autoBackup();await refresh();toast("Сохранено");}
+function projectName(pid){return cache.projects.find(x=>x.id===pid)?.name||"Удалённый объект";}
+function workerName(wid){return cache.workers.find(x=>x.id===wid)?.name||"Неизвестный работник";}
+function activePage(p){page=p;$$(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===p));$(".sidebar").classList.remove("open");render();}
+function title(){return ({dashboard:"Обзор",projects:"Объекты",workers:"Работники",work:"Выполнение работ",payments:"Выплаты",reports:"Отчёты",backup:"Резервная копия"})[page]||"Обзор";}
+function totals(){
+ const income=cache.projects.reduce((s,p)=>s+num(p.acceptedArea)*num(p.incomeRate??cache.settings.incomeRate),0);
+ const accrued=cache.worklogs.reduce((s,w)=>s+w.amount,0);
+ const paid=cache.payments.reduce((s,p)=>s+p.amount,0);
+ const expenses=accrued;return {area:cache.worklogs.reduce((s,w)=>s+w.area,0),income,accrued,paid,owed:accrued-paid,gross:income-expenses};
+}
+function render(){
+ $("#pageTitle").textContent=title();
+ const views={dashboard:dashboard,projects:projects,workers:workers,work:workPage,payments:payments,reports:reports,backup:backup};
+ $("#content").innerHTML=views[page]();
+ bindPage();
+}
+function stat(label,value,note,cls=""){return `<div class="card"><div class="stat-label">${label}</div><div class="stat-value ${cls}">${value}</div><div class="stat-note">${note}</div></div>`;}
+function dashboard(){
+ const t=totals(),recent=[...cache.worklogs].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,6);
+ const live=cache.projects.filter(p=>p.status!=="Завершён");
+ return `<div class="grid stats">
+ ${stat("ЗАРАБОТАНО ПО ОБЪЁМУ",money(t.income),`${cache.projects.reduce((s,p)=>s+num(p.acceptedArea),0).toLocaleString("ru-RU")} м² принято заказчиком`)}
+ ${stat("НАЧИСЛЕНО БРИГАДЕ",money(t.accrued),"Фактические начисления")}
+ ${stat("ВЫПЛАЧЕНО",money(t.paid),"Все зарегистрированные выплаты")}
+ ${stat("ВАЛОВАЯ РАЗНИЦА",money(t.gross),"До прочих расходов и налогов",t.gross>=0?"green":"red")}
+ </div>
+ <div class="grid two-col">
+  <div class="card"><div class="split"><div><b>Текущие объекты</b><div class="stat-note">Объекты, которые ещё не закрыты</div></div><button class="btn small" data-action="new-project">+ Объект</button></div>
+  ${live.length?live.map(p=>{const done=cache.worklogs.filter(w=>w.projectId===p.id).reduce((s,w)=>s+w.area,0);const pct=p.area?Math.min(100,done/p.area*100):0;return `<div style="margin-top:18px"><div class="split"><b>${esc(p.name)}</b><span class="muted">${done} / ${p.area} м²</span></div><div class="progress" style="margin-top:9px"><span style="width:${pct}%"></span></div><div class="stat-note" style="margin-top:6px">${pct.toFixed(1)}% · ${esc(p.address||"Адрес не указан")}</div></div>`}).join(""):`<div class="empty">Пока нет объектов. Создай первый объект.</div>`}
+  </div>
+  <div class="card"><b>Финансовый контроль</b><div class="stat-note">Текущие настройки расчёта</div>
+   <div class="kpi-line"><span>Цена заказчика</span><b>${cache.settings.incomeRate} MDL/м²</b></div>
+   <div class="kpi-line"><span>План выплат бригаде</span><b>${cache.settings.crewRate} MDL/м²</b></div>
+   <div class="kpi-line"><span>Разница</span><b class="green">${cache.settings.incomeRate-cache.settings.crewRate} MDL/м²</b></div>
+   <div class="kpi-line"><span>Долг перед работниками</span><b>${money(t.owed)}</b></div>
+   <div class="hint" style="margin-top:13px">Контроль лимита: начисления сравниваются с общим фондом 260 MDL на каждый м², принятый заказчиком.</div>
+  </div>
+ </div>
+ <div class="section-head"><div><h2>Последние выполненные работы</h2><p>Недавние записи по объектам и работникам</p></div><button class="btn secondary small" data-page="work">Все записи</button></div>
+ ${table(recent,[["date","Дата"],["projectId","Объект",v=>esc(projectName(v))],["workerId","Работник",v=>esc(workerName(v))],["stage","Этап"],["area","Объём",v=>v+" м²"],["amount","Начислено",v=>money(v)]])}`;
+}
+function table(rows,cols){
+ if(!rows.length)return `<div class="card empty">Нет данных для отображения</div>`;
+ return `<div class="table-wrap"><table class="data-table"><thead><tr>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${cols.map(c=>`<td>${c[2]?c[2](r[c[0]],r):esc(r[c[0]]??"—")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+function projects(){
+ return `<div class="section-head"><div><h2>Реестр объектов</h2><p>Площади, ставки, сроки и финансовый результат</p></div><button class="btn" data-action="new-project">+ Добавить объект</button></div>
+ ${table(cache.projects,[["name","Название"],["address","Адрес"],["area","Площадь",v=>v+" м²"],["acceptedArea","Принято",v=>(v||0)+" м²"],["status","Статус",v=>`<span class="pill ${v==="Завершён"?"gray":""}">${esc(v)}</span>`],["startDate","Начало"],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-project="${r.id}">Изменить</button><button class="btn danger small" data-delete-project="${r.id}">Удалить</button></div>`]])}`;
+}
+function workers(){
+ return `<div class="section-head"><div><h2>Команда</h2><p>Персональный учёт объёма, начислений и выплат</p></div><button class="btn" data-action="new-worker">+ Добавить работника</button></div>
+ ${table(cache.workers.map(w=>({...w,area:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.area,0),accrued:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0),paid:cache.payments.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0)})),[["name","Работник"],["role","Специальность"],["phone","Телефон"],["area","Объём",v=>v+" м²"],["accrued","Начислено",v=>money(v)],["paid","Выплачено",v=>money(v)],["id","Долг",(_,r)=>`<b>${money(r.accrued-r.paid)}</b>`],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-worker="${r.id}">Изменить</button><button class="btn danger small" data-delete-worker="${r.id}">Удалить</button></div>`]])}`;
+}
+function workPage(){
+ return `<div class="section-head"><div><h2>Журнал выполнения</h2><p>Каждая запись создаёт начисление конкретному работнику</p></div><button class="btn" data-action="new-work">+ Внести работу</button></div>
+ <div class="hint">Начисление = объём × ставка именно за этот этап. Не ставь автоматически 260 MDL/м² на каждый этап: 260 MDL/м² — общий плановый фонд выплат бригаде за весь принятый квадратный метр фасада. Распредели его между этапами и работниками, чтобы не превысить общий лимит.</div>
+ <div style="height:14px"></div>
+ ${table([...cache.worklogs].sort((a,b)=>b.date.localeCompare(a.date)),[["date","Дата"],["projectId","Объект",v=>esc(projectName(v))],["workerId","Работник",v=>esc(workerName(v))],["stage","Этап"],["area","Объём",v=>v+" м²"],["rate","Ставка",v=>money(v)+"/м²"],["amount","Начислено",v=>money(v)],["id","",(_,r)=>`<button class="btn danger small" data-delete-work="${r.id}">Удалить</button>`]])}`;
+}
+function payments(){
+ return `<div class="section-head"><div><h2>Выплаты работникам</h2><p>Фиксация авансов и окончательных расчётов</p></div><button class="btn" data-action="new-payment">+ Зарегистрировать выплату</button></div>
+ ${table([...cache.payments].sort((a,b)=>b.date.localeCompare(a.date)),[["date","Дата"],["workerId","Работник",v=>esc(workerName(v))],["amount","Сумма",v=>money(v)],["note","Комментарий"],["id","",(_,r)=>`<button class="btn danger small" data-delete-payment="${r.id}">Удалить</button>`]])}`;
+}
+function reports(){
+ const t=totals(),workers=cache.workers.map(w=>{const logs=cache.worklogs.filter(x=>x.workerId===w.id),ac=logs.reduce((s,x)=>s+x.amount,0),pd=cache.payments.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0);return {name:w.name,area:logs.reduce((s,x)=>s+x.area,0),ac, pd, debt:ac-pd};});
+ const months={};cache.worklogs.forEach(w=>{const m=(w.date||"").slice(0,7)||"Без даты";months[m]=(months[m]||0)+w.area;});
+ const max=Math.max(1,...Object.values(months));
+ return `<div class="grid stats">${stat("ОБЪЁМ ПО ЖУРНАЛУ",t.area.toLocaleString("ru-RU")+" м²","Сумма записей по этапам")}${stat("НАЧИСЛЕНИЯ",money(t.accrued),"Сумма работ")}${stat("ВЫПЛАТЫ",money(t.paid),"Деньги, выданные работникам")}${stat("НЕОПЛАЧЕНО",money(t.owed),"Начислено минус выплачено",t.owed>0?"red":"green")}</div>
+ <div class="grid two-col"><div class="card"><b>Объём по месяцам</b><div class="chart-bars">${Object.entries(months).sort().slice(-8).map(([m,v])=>`<div class="bar-col"><div class="bar-track"><div class="bar-fill" style="height:${v/max*100}%"></div></div><div class="bar-label">${esc(m.slice(5))}</div><div class="bar-value">${v} м²</div></div>`).join("")||'<div class="empty">Нет данных</div>'}</div></div><div class="card"><b>Финансовая сводка</b><div class="kpi-line"><span>Доход по принятой площади</span><b>${money(t.income)}</b></div><div class="kpi-line"><span>Начислено бригаде</span><b>${money(t.accrued)}</b></div><div class="kpi-line"><span>Валовая разница</span><b class="${t.gross>=0?"green":"red"}">${money(t.gross)}</b></div><div class="kpi-line"><span>Фактически выплачено</span><b>${money(t.paid)}</b></div></div></div>
+ <div class="section-head"><div><h2>Отчёт по работникам</h2><p>Персональная производительность и взаиморасчёты</p></div><button class="btn secondary small" data-action="export-csv">Экспорт CSV</button></div>
+ ${table(workers,[["name","Работник"],["area","Объём",v=>v+" м²"],["ac","Начислено",v=>money(v)],["pd","Выплачено",v=>money(v)],["debt","Остаток",v=>money(v)]])}`;
+}
+function backup(){
+ return `<div class="grid two-col"><div class="card"><h2 style="margin-top:0">Резервное копирование</h2><p class="muted">Автоматические локальные снимки базы создаются после изменений. Хранятся последние 20 снимков.</p><div class="hint">Автосохранение: <b>${cache.settings.autoBackup?"включено":"выключено"}</b>. Для защиты от потери телефона регулярно скачивай JSON-файл и храни его отдельно.</div><div class="btn-row" style="margin-top:16px"><button class="btn" data-action="export-json">Скачать резервную копию</button><button class="btn secondary" data-action="import-json">Восстановить из файла</button></div><input id="importFile" type="file" accept="application/json,.json" class="hide"></div>
+ <div class="card"><h2 style="margin-top:0">Настройки расчёта</h2><div class="kpi-line"><span>Доход от заказчика</span><b>${cache.settings.incomeRate} MDL/м²</b></div><div class="kpi-line"><span>План выплат бригаде</span><b>${cache.settings.crewRate} MDL/м²</b></div><button class="btn secondary" style="margin-top:14px" data-action="settings">Изменить ставки</button><div class="hint danger-hint" style="margin-top:15px">Данные этой версии хранятся в браузере одного устройства. Очистка данных Safari может удалить базу. Не удаляй данные сайта без резервной копии.</div></div></div>
+ <div class="section-head"><div><h2>Последние автоматические снимки</h2><p>Локальная история резервных копий</p></div></div>
+ ${table((awaitBackupsCache||[]).slice(0,10),[["date","Дата снимка",v=>new Date(v).toLocaleString("ru-RU")],["id","Тип",v=>v.startsWith("auto-")?"Автоматический":"Ручной"]])}`;
+}
+let awaitBackupsCache=[];
+async function refreshBackups(){awaitBackupsCache=(await DB.all("backups")).sort((a,b)=>b.date.localeCompare(a.date));}
+function selectOptions(items,label){return items.map(x=>`<option value="${x.id}">${esc(x[label])}</option>`).join("");}
+function modal(title,body,submitText="Сохранить"){
+ $("#modalRoot").innerHTML=`<div class="modal-backdrop"><form class="modal" id="modalForm"><h2>${title}</h2>${body}<div class="modal-actions"><button type="button" class="btn secondary" data-close>Отмена</button><button class="btn" type="submit">${submitText}</button></div></form></div>`;
+ $("[data-close]").onclick=closeModal;$(".modal-backdrop").onclick=e=>{if(e.target.classList.contains("modal-backdrop"))closeModal();};
+}
+function closeModal(){$("#modalRoot").innerHTML="";}
+function field(label,name,value="",type="text",extra=""){return `<div class="field"><label>${label}</label><input name="${name}" type="${type}" value="${esc(value)}" ${extra}></div>`;}
+async function formProject(old){
+ modal(old?"Изменить объект":"Новый объект",`<div class="form-grid">${field("Название объекта *","name",old?.name||"")}${field("Адрес","address",old?.address||"")} ${field("Площадь объекта, м² *","area",old?.area||"","number",'min="0.01" step="0.01" required')}${field("Принято заказчиком, м²","acceptedArea",old?.acceptedArea??0,"number",'min="0" step="0.01"')}${field("Дата начала","startDate",old?.startDate||today(),"date")}<div class="field"><label>Статус</label><select name="status"><option ${old?.status==="В работе"?"selected":""}>В работе</option><option ${old?.status==="Ожидает"?"selected":""}>Ожидает</option><option ${old?.status==="Завершён"?"selected":""}>Завершён</option></select></div>${field("Цена заказчика, MDL/м²","incomeRate",old?.incomeRate??cache.settings.incomeRate,"number",'min="0" step="0.01"')}</div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await persist("projects",{id:old?.id||id(),name:f.get("name").trim(),address:f.get("address"),area:num(f.get("area")),acceptedArea:num(f.get("acceptedArea")),startDate:f.get("startDate"),status:f.get("status"),incomeRate:num(f.get("incomeRate"))});closeModal();};
+}
+async function formWorker(old){
+ modal(old?"Изменить работника":"Новый работник",`<div class="form-grid">${field("ФИО *","name",old?.name||"")}${field("Телефон","phone",old?.phone||"")}${field("Специальность","role",old?.role||"Мастер")}${field("Индивидуальная ставка, MDL/м²","rate",old?.rate??cache.settings.crewRate,"number",'min="0" step="0.01"')}<div class="field full"><label>Комментарий</label><input name="note" value="${esc(old?.note||"")}"></div></div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await persist("workers",{id:old?.id||id(),name:f.get("name").trim(),phone:f.get("phone"),role:f.get("role"),rate:num(f.get("rate")),note:f.get("note"),active:true});closeModal();};
+}
+async function formWork(){
+ if(!cache.projects.length||!cache.workers.length){toast("Сначала добавь объект и работника");return;}
+ modal("Внести выполненную работу",`<div class="form-grid"><div class="field"><label>Дата</label><input name="date" type="date" value="${today()}" required></div><div class="field"><label>Объект</label><select name="projectId" required>${selectOptions(cache.projects.filter(p=>p.status!=="Завершён"),"name")}</select></div><div class="field"><label>Работник</label><select name="workerId" required>${selectOptions(cache.workers,"name")}</select></div><div class="field"><label>Этап</label><select name="stage">${STAGES.map(s=>`<option>${s}</option>`).join("")}</select></div>${field("Объём, м² *","area","","number",'min="0.01" step="0.01" required')}${field("Ставка за этот этап, MDL/м²","rate",0,"number",'min="0" step="0.01" required')}<div class="field full"><label>Комментарий</label><input name="note"></div></div><div class="hint" style="margin-top:12px">Сумма начисления = объём × ставка за конкретный этап. Не дублируй один и тот же объём в начислениях без учёта распределения этапного фонда.</div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),area=num(f.get("area")),rate=num(f.get("rate"));const project=cache.projects.find(p=>p.id===f.get("projectId"));const worker=cache.workers.find(w=>w.id===f.get("workerId"));const projectArea=cache.worklogs.filter(w=>w.projectId===project.id).reduce((s,w)=>s+w.area,0);if(projectArea+area>project.area&&!confirm("Объём превысит площадь объекта. Всё равно сохранить?"))return;const planned=cache.projects.reduce((s,p)=>s+num(p.acceptedArea)*cache.settings.crewRate,0);const accrued=cache.worklogs.reduce((s,w)=>s+w.amount,0)+area*rate;if(accrued>planned&&!confirm("Начисления превысят общий плановый фонд выплат по принятой площади. Продолжить?"))return;await persist("worklogs",{id:id(),date:f.get("date"),projectId:project.id,workerId:worker.id,stage:f.get("stage"),area,rate,amount:area*rate,note:f.get("note")});closeModal();};
+}
+async function formPayment(){
+ if(!cache.workers.length){toast("Сначала добавь работника");return;}
+ modal("Зарегистрировать выплату",`<div class="form-grid"><div class="field"><label>Дата</label><input name="date" type="date" value="${today()}" required></div><div class="field"><label>Работник</label><select name="workerId">${selectOptions(cache.workers,"name")}</select></div>${field("Сумма, MDL *","amount","","number",'min="0.01" step="0.01" required')}<div class="field full"><label>Комментарий</label><input name="note" placeholder="Аванс, зарплата, окончательный расчёт"></div></div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const wid=f.get("workerId"),earned=cache.worklogs.filter(w=>w.workerId===wid).reduce((s,w)=>s+w.amount,0),already=cache.payments.filter(p=>p.workerId===wid).reduce((s,p)=>s+p.amount,0),amount=num(f.get("amount"));if(amount>earned-already&&!confirm("Выплата превышает начисленный остаток. Сохранить как аванс?"))return;await persist("payments",{id:id(),date:f.get("date"),workerId:wid,amount,note:f.get("note")});closeModal();};
+}
+async function formSettings(){
+ modal("Настройки финансов",`<div class="form-grid">${field("Доход от заказчика, MDL/м²","incomeRate",cache.settings.incomeRate,"number",'min="0" step="0.01" required')}${field("План выплат бригаде, MDL/м²","crewRate",cache.settings.crewRate,"number",'min="0" step="0.01" required')}<div class="field full"><label><input type="checkbox" name="autoBackup" ${cache.settings.autoBackup?"checked":""} style="width:auto"> Автоматически создавать локальный снимок после изменений</label></div></div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await DB.put("settings",{id:"main",value:{incomeRate:num(f.get("incomeRate")),crewRate:num(f.get("crewRate")),currency:"MDL",language:"ru",autoBackup:f.has("autoBackup")}});closeModal();await refresh();toast("Настройки обновлены");};
+}
+function download(name,blob){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function exportJSON(){const data=await DB.snapshot();download("facade-manager-backup-"+today()+".json",new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));toast("Резервная копия подготовлена");}
+async function importJSON(file){
+ const data=JSON.parse(await file.text());
+ if(data.app!=="FACADE MANAGER PRO"||!Array.isArray(data.projects)||!Array.isArray(data.workers))throw new Error("Неверный формат резервной копии");
+ if(!confirm("Импорт заменит текущие данные. Перед продолжением скачай резервную копию. Продолжить?"))return;
+ await DB.replaceAll(data);await refresh();toast("Данные восстановлены");
+}
+function exportCSV(){
+ const rows=[["Дата","Объект","Работник","Этап","Объём м²","Ставка MDL/м²","Начислено MDL"],...cache.worklogs.map(w=>[w.date,projectName(w.projectId),workerName(w.workerId),w.stage,w.area,w.rate,w.amount])];
+ const csv="\uFEFF"+rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\n");
+ download("facade-work-report-"+today()+".csv",new Blob([csv],{type:"text/csv;charset=utf-8"}));
+}
+function bindPage(){
+ $$("[data-page]").forEach(b=>b.onclick=()=>activePage(b.dataset.page));
+ $$("[data-action]").forEach(b=>b.onclick=async()=>{
+  const a=b.dataset.action;
+  if(a==="new-project")formProject();if(a==="new-worker")formWorker();if(a==="new-work")formWork();if(a==="new-payment")formPayment();if(a==="settings")formSettings();if(a==="export-json")exportJSON();if(a==="import-json")$("#importFile").click();if(a==="export-csv")exportCSV();
+ });
+ $$("[data-edit-project]").forEach(b=>b.onclick=()=>formProject(cache.projects.find(x=>x.id===b.dataset.editProject)));
+ $$("[data-edit-worker]").forEach(b=>b.onclick=()=>formWorker(cache.workers.find(x=>x.id===b.dataset.editWorker)));
+ $$("[data-delete-project]").forEach(b=>b.onclick=async()=>{const pid=b.dataset.deleteProject;if(cache.worklogs.some(w=>w.projectId===pid)&&!confirm("У объекта есть работы. Удалить объект и связанные записи?"))return;if(!confirm("Удалить объект?"))return;for(const w of cache.worklogs.filter(x=>x.projectId===pid))await DB.remove("worklogs",w.id);await DB.remove("projects",pid);await refresh();});
+ $$("[data-delete-worker]").forEach(b=>b.onclick=async()=>{const wid=b.dataset.deleteWorker;if(cache.worklogs.some(w=>w.workerId===wid)||cache.payments.some(p=>p.workerId===wid)){toast("Нельзя удалить работника с историей. Измени имя или оставь карточку.");return;}if(confirm("Удалить работника?")){await DB.remove("workers",wid);await refresh();}});
+ $$("[data-delete-work]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить запись и отменить начисление?")){await DB.remove("worklogs",b.dataset.deleteWork);await refresh();}});
+ $$("[data-delete-payment]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить запись о выплате?")){await DB.remove("payments",b.dataset.deletePayment);await refresh();}});
+ const imp=$("#importFile");if(imp)imp.onchange=async()=>{try{if(imp.files[0])await importJSON(imp.files[0]);}catch(e){alert("Ошибка импорта: "+e.message);}finally{imp.value="";}};
+}
+$("#nav").addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(b)activePage(b.dataset.page);});
+$("#mobileMenu").onclick=()=>$(".sidebar").classList.toggle("open");
+(async()=>{
+ try{await DB.open();await refreshBackups();const s=await DB.get("settings","main");if(!s)await DB.put("settings",{id:"main",value:DEFAULT_SETTINGS});await refresh();if("serviceWorker"in navigator)navigator.serviceWorker.register("./service-worker.js").catch(console.warn);}
+ catch(e){console.error(e);$("#content").innerHTML=`<div class="card"><h2>Не удалось открыть базу данных</h2><p>${esc(e.message)}</p><p>Открой приложение через HTTPS в поддерживаемом браузере.</p></div>`;}
+})();
