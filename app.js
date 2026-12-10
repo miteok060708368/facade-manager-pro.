@@ -15,6 +15,15 @@ async function refresh(){
 async function persist(store,obj){await DB.put(store,obj);if(store!=="backups"&&cache.settings.autoBackup) await DB.autoBackup();await refresh();toast("Сохранено");}
 function projectName(pid){return cache.projects.find(x=>x.id===pid)?.name||"Удалённый объект";}
 function workerName(wid){return cache.workers.find(x=>x.id===wid)?.name||"Неизвестный работник";}
+const SCAFFOLD_STAGE="Монтаж/демонтаж лесов";
+function stageArea(projectId,stage){return cache.worklogs.filter(w=>w.projectId===projectId&&w.stage===stage).reduce((s,w)=>s+num(w.area),0);}
+function projectFacadeProgress(projectId){
+  // Этапы считаются независимо; леса не являются готовой площадью фасада.
+  return Math.max(0,...STAGES.filter(s=>s!==SCAFFOLD_STAGE).map(s=>stageArea(projectId,s)));
+}
+function stageSummary(projectId){
+  return STAGES.map(stage=>({stage,area:stageArea(projectId,stage)})).filter(x=>x.area>0);
+}
 function activePage(p){page=p;$$(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===p));$(".sidebar").classList.remove("open");render();}
 function title(){return ({dashboard:"Обзор",projects:"Объекты",workers:"Работники",work:"Выполнение работ",payments:"Выплаты",reports:"Отчёты",backup:"Резервная копия"})[page]||"Обзор";}
 function totals(){
@@ -41,14 +50,14 @@ function dashboard(){
  </div>
  <div class="grid two-col">
   <div class="card"><div class="split"><div><b>Текущие объекты</b><div class="stat-note">Объекты, которые ещё не закрыты</div></div><button class="btn small" data-action="new-project">+ Объект</button></div>
-  ${live.length?live.map(p=>{const done=cache.worklogs.filter(w=>w.projectId===p.id).reduce((s,w)=>s+w.area,0);const pct=p.area?Math.min(100,done/p.area*100):0;return `<div style="margin-top:18px"><div class="split"><b>${esc(p.name)}</b><span class="muted">${done} / ${p.area} м²</span></div><div class="progress" style="margin-top:9px"><span style="width:${pct}%"></span></div><div class="stat-note" style="margin-top:6px">${pct.toFixed(1)}% · ${esc(p.address||"Адрес не указан")}</div></div>`}).join(""):`<div class="empty">Пока нет объектов. Создай первый объект.</div>`}
+  ${live.length?live.map(p=>{const done=projectFacadeProgress(p.id);const pct=p.area?Math.min(100,done/p.area*100):0;const stages=stageSummary(p.id);return `<div style="margin-top:18px"><div class="split"><b>${esc(p.name)}</b><span class="muted">${done} / ${p.area} м² по максимальному этапу</span></div><div class="progress" style="margin-top:9px"><span style="width:${pct}%"></span></div><div class="stat-note" style="margin-top:6px">${pct.toFixed(1)}% · ${esc(p.address||"Адрес не указан")}</div>${stages.length?`<div class="stage-summary">${stages.map(x=>`<div class="kpi-line"><span>${esc(x.stage)}</span><b>${x.area.toLocaleString("ru-RU")} м²</b></div>`).join("")}</div>`:""}</div>`}).join(""):`<div class="empty">Пока нет объектов. Создай первый объект.</div>`}
   </div>
   <div class="card"><b>Финансовый контроль</b><div class="stat-note">Текущие настройки расчёта</div>
    <div class="kpi-line"><span>Цена заказчика</span><b>${cache.settings.incomeRate} MDL/м²</b></div>
    <div class="kpi-line"><span>План выплат бригаде</span><b>${cache.settings.crewRate} MDL/м²</b></div>
    <div class="kpi-line"><span>Разница</span><b class="green">${cache.settings.incomeRate-cache.settings.crewRate} MDL/м²</b></div>
    <div class="kpi-line"><span>Долг перед работниками</span><b>${money(t.owed)}</b></div>
-   <div class="hint" style="margin-top:13px">Контроль лимита: начисления сравниваются с общим фондом 260 MDL на каждый м², принятый заказчиком.</div>
+   <div class="hint" style="margin-top:13px">Прогресс объекта считается по максимальному объёму одного фасадного этапа. Леса учитываются отдельно и не увеличивают готовую площадь фасада.</div>
   </div>
  </div>
  <div class="section-head"><div><h2>Последние выполненные работы</h2><p>Недавние записи по объектам и работникам</p></div><button class="btn secondary small" data-page="work">Все записи</button></div>
@@ -64,11 +73,11 @@ function projects(){
 }
 function workers(){
  return `<div class="section-head"><div><h2>Команда</h2><p>Персональный учёт объёма, начислений и выплат</p></div><button class="btn" data-action="new-worker">+ Добавить работника</button></div>
- ${table(cache.workers.map(w=>({...w,area:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.area,0),accrued:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0),paid:cache.payments.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0)})),[["name","Работник"],["role","Специальность"],["phone","Телефон"],["area","Объём",v=>v+" м²"],["accrued","Начислено",v=>money(v)],["paid","Выплачено",v=>money(v)],["id","Долг",(_,r)=>`<b>${money(r.accrued-r.paid)}</b>`],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-worker="${r.id}">Изменить</button><button class="btn danger small" data-delete-worker="${r.id}">Удалить</button></div>`]])}`;
+ ${table(cache.workers.map(w=>({...w,area:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.area,0),accrued:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0),paid:cache.payments.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0)})),[["id","Работник",(_,r)=>`<button class="worker-link" data-view-worker="${r.id}">${esc(r.name)}</button>`],["role","Специальность"],["phone","Телефон"],["area","Объём",v=>v+" м²"],["accrued","Начислено",v=>money(v)],["paid","Выплачено",v=>money(v)],["id","Долг",(_,r)=>`<b>${money(r.accrued-r.paid)}</b>`],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-worker="${r.id}">Изменить</button><button class="btn danger small" data-delete-worker="${r.id}">Удалить</button></div>`]])}`;
 }
 function workPage(){
  return `<div class="section-head"><div><h2>Журнал выполнения</h2><p>Каждая запись создаёт начисление конкретному работнику</p></div><button class="btn" data-action="new-work">+ Внести работу</button></div>
- <div class="hint">Начисление = объём × ставка именно за этот этап. Не ставь автоматически 260 MDL/м² на каждый этап: 260 MDL/м² — общий плановый фонд выплат бригаде за весь принятый квадратный метр фасада. Распредели его между этапами и работниками, чтобы не превысить общий лимит.</div>
+ <div class="hint">Каждый этап ведётся отдельно: одинаковые квадратные метры могут быть записаны на разных этапах, но не суммируются как готовая площадь фасада. Монтаж/демонтаж лесов учитывается отдельно. Начисление работнику = объём этапа × ставка этого этапа.</div>
  <div style="height:14px"></div>
  ${table([...cache.worklogs].sort((a,b)=>b.date.localeCompare(a.date)),[["date","Дата"],["projectId","Объект",v=>esc(projectName(v))],["workerId","Работник",v=>esc(workerName(v))],["stage","Этап"],["area","Объём",v=>v+" м²"],["rate","Ставка",v=>money(v)+"/м²"],["amount","Начислено",v=>money(v)],["id","",(_,r)=>`<button class="btn danger small" data-delete-work="${r.id}">Удалить</button>`]])}`;
 }
@@ -110,8 +119,17 @@ async function formWorker(old){
 }
 async function formWork(){
  if(!cache.projects.length||!cache.workers.length){toast("Сначала добавь объект и работника");return;}
- modal("Внести выполненную работу",`<div class="form-grid"><div class="field"><label>Дата</label><input name="date" type="date" value="${today()}" required></div><div class="field"><label>Объект</label><select name="projectId" required>${selectOptions(cache.projects.filter(p=>p.status!=="Завершён"),"name")}</select></div><div class="field"><label>Работник</label><select name="workerId" required>${selectOptions(cache.workers,"name")}</select></div><div class="field"><label>Этап</label><select name="stage">${STAGES.map(s=>`<option>${s}</option>`).join("")}</select></div>${field("Объём, м² *","area","","number",'min="0.01" step="0.01" required')}${field("Ставка за этот этап, MDL/м²","rate",0,"number",'min="0" step="0.01" required')}<div class="field full"><label>Комментарий</label><input name="note"></div></div><div class="hint" style="margin-top:12px">Сумма начисления = объём × ставка за конкретный этап. Не дублируй один и тот же объём в начислениях без учёта распределения этапного фонда.</div>`);
- $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),area=num(f.get("area")),rate=num(f.get("rate"));const project=cache.projects.find(p=>p.id===f.get("projectId"));const worker=cache.workers.find(w=>w.id===f.get("workerId"));const projectArea=cache.worklogs.filter(w=>w.projectId===project.id).reduce((s,w)=>s+w.area,0);if(projectArea+area>project.area&&!confirm("Объём превысит площадь объекта. Всё равно сохранить?"))return;const planned=cache.projects.reduce((s,p)=>s+num(p.acceptedArea)*cache.settings.crewRate,0);const accrued=cache.worklogs.reduce((s,w)=>s+w.amount,0)+area*rate;if(accrued>planned&&!confirm("Начисления превысят общий плановый фонд выплат по принятой площади. Продолжить?"))return;await persist("worklogs",{id:id(),date:f.get("date"),projectId:project.id,workerId:worker.id,stage:f.get("stage"),area,rate,amount:area*rate,note:f.get("note")});closeModal();};
+ modal("Внести выполненную работу",`<div class="form-grid"><div class="field"><label>Дата</label><input name="date" type="date" value="${today()}" required></div><div class="field"><label>Объект</label><select name="projectId" required>${selectOptions(cache.projects.filter(p=>p.status!=="Завершён"),"name")}</select></div><div class="field"><label>Работник</label><select name="workerId" required>${selectOptions(cache.workers,"name")}</select></div><div class="field"><label>Этап</label><select name="stage">${STAGES.map(s=>`<option>${s}</option>`).join("")}</select></div>${field("Объём, м² *","area","","number",'min="0.01" step="0.01" required')}${field("Ставка за этот этап, MDL/м²","rate",0,"number",'min="0" step="0.01" required')}<div class="field full"><label>Комментарий</label><input name="note"></div></div><div class="hint" style="margin-top:12px">Метраж проверяется отдельно внутри выбранного этапа. Повторная запись на другом этапе не увеличивает метраж предыдущего этапа. Леса не входят в готовую площадь фасада, но их работа и начисление сохраняются.</div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),area=num(f.get("area")),rate=num(f.get("rate"));const project=cache.projects.find(p=>p.id===f.get("projectId"));const worker=cache.workers.find(w=>w.id===f.get("workerId"));const currentStageArea=cache.worklogs.filter(w=>w.projectId===project.id&&w.stage===f.get("stage")).reduce((s,w)=>s+w.area,0);if(currentStageArea+area>project.area&&!confirm("Общий объём этого этапа превысит площадь объекта. Всё равно сохранить?"))return;const planned=cache.projects.reduce((s,p)=>s+num(p.acceptedArea)*cache.settings.crewRate,0);const accrued=cache.worklogs.reduce((s,w)=>s+w.amount,0)+area*rate;if(accrued>planned&&!confirm("Начисления превысят общий плановый фонд выплат по принятой площади. Продолжить?"))return;await persist("worklogs",{id:id(),date:f.get("date"),projectId:project.id,workerId:worker.id,stage:f.get("stage"),area,rate,amount:area*rate,note:f.get("note")});closeModal();};
+}
+function viewWorker(workerId){
+  const worker=cache.workers.find(w=>w.id===workerId);if(!worker)return;
+  const logs=cache.worklogs.filter(w=>w.workerId===workerId).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  const paymentsList=cache.payments.filter(p=>p.workerId===workerId).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  const accrued=logs.reduce((sum,w)=>sum+num(w.amount),0),paid=paymentsList.reduce((sum,p)=>sum+num(p.amount),0);
+  const workRows=logs.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Дата</th><th>Объект</th><th>Этап</th><th>М²</th><th>Ставка</th><th>Начислено</th></tr></thead><tbody>${logs.map(w=>`<tr><td>${esc(w.date||"—")}</td><td>${esc(projectName(w.projectId))}</td><td>${esc(w.stage)}</td><td>${num(w.area)}</td><td>${money(w.rate)}</td><td><b>${money(w.amount)}</b></td></tr>`).join("")}</tbody></table></div>`:`<div class="empty">Выполненных работ пока нет.</div>`;
+  const paymentRows=paymentsList.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Дата</th><th>Сумма</th><th>Комментарий</th></tr></thead><tbody>${paymentsList.map(p=>`<tr><td>${esc(p.date||"—")}</td><td><b>${money(p.amount)}</b></td><td>${esc(p.note||"—")}</td></tr>`).join("")}</tbody></table></div>`:`<div class="empty">Выплат пока нет.</div>`;
+  modal(`История работника: ${esc(worker.name)}`,`<div class="grid stats worker-stats">${stat("НАЧИСЛЕНО",money(accrued),`${logs.length} записей работ`)}${stat("ВЫПЛАЧЕНО",money(paid),`${paymentsList.length} выплат`)}${stat("ОСТАТОК",money(accrued-paid),"Начислено минус выплачено",accrued-paid>=0?"green":"red")}${stat("ОБЪЁМ ЗАПИСЕЙ",logs.reduce((sum,w)=>sum+num(w.area),0).toLocaleString("ru-RU")+" м²","Сумма объёмов по этапам")}</div><h3>Выполненные работы</h3>${workRows}<h3 style="margin-top:22px">История выплат и авансов</h3>${paymentRows}`);
 }
 async function formPayment(){
  if(!cache.workers.length){toast("Сначала добавь работника");return;}
@@ -143,6 +161,7 @@ function bindPage(){
  });
  $$("[data-edit-project]").forEach(b=>b.onclick=()=>formProject(cache.projects.find(x=>x.id===b.dataset.editProject)));
  $$("[data-edit-worker]").forEach(b=>b.onclick=()=>formWorker(cache.workers.find(x=>x.id===b.dataset.editWorker)));
+ $$("[data-view-worker]").forEach(b=>b.onclick=()=>viewWorker(b.dataset.viewWorker));
  $$("[data-delete-project]").forEach(b=>b.onclick=async()=>{const pid=b.dataset.deleteProject;if(cache.worklogs.some(w=>w.projectId===pid)&&!confirm("У объекта есть работы. Удалить объект и связанные записи?"))return;if(!confirm("Удалить объект?"))return;for(const w of cache.worklogs.filter(x=>x.projectId===pid))await DB.remove("worklogs",w.id);await DB.remove("projects",pid);await refresh();});
  $$("[data-delete-worker]").forEach(b=>b.onclick=async()=>{const wid=b.dataset.deleteWorker;if(cache.worklogs.some(w=>w.workerId===wid)||cache.payments.some(p=>p.workerId===wid)){toast("Нельзя удалить работника с историей. Измени имя или оставь карточку.");return;}if(confirm("Удалить работника?")){await DB.remove("workers",wid);await refresh();}});
  $$("[data-delete-work]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить запись и отменить начисление?")){await DB.remove("worklogs",b.dataset.deleteWork);await refresh();}});
