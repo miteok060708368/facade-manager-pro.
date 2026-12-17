@@ -1,7 +1,7 @@
 /* FACADE MANAGER PRO — IndexedDB layer */
 const DB_NAME = "facade-manager-pro";
-const DB_VERSION = 1;
-const STORES = ["projects","workers","worklogs","payments","settings","backups"];
+const DB_VERSION = 2;
+const STORES = ["projects","workers","worklogs","payments","crews","attendance","settings","backups"];
 const DB = {
   conn:null,
   async open(){
@@ -59,7 +59,7 @@ const DB = {
     });
   },
   async snapshot(){
-    const data={schemaVersion:1,app:"FACADE MANAGER PRO",exportedAt:new Date().toISOString()};
+    const data={schemaVersion:2,app:"FACADE MANAGER PRO",exportedAt:new Date().toISOString()};
     for(const s of STORES.filter(x=>x!=="backups")) data[s]=await this.all(s);
     return data;
   },

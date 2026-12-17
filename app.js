@@ -4,17 +4,20 @@ const STAGES=["Монтаж/демонтаж лесов","Утепление","�
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const money=n=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(Number(n)||0)+" MDL";
 const num=n=>Math.max(0,Number(n)||0), id=()=>crypto.randomUUID(), today=()=>new Date().toISOString().slice(0,10);
-let page="dashboard", cache={projects:[],workers:[],worklogs:[],payments:[],settings:DEFAULT_SETTINGS};
+let page="dashboard", cache={projects:[],workers:[],worklogs:[],payments:[],crews:[],attendance:[],settings:DEFAULT_SETTINGS};
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function toast(s){const t=$("#toast");t.textContent=s;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2400);}
 async function refresh(){
-  for(const k of ["projects","workers","worklogs","payments"]) cache[k]=await DB.all(k);
+  for(const k of ["projects","workers","worklogs","payments","crews","attendance"]) cache[k]=await DB.all(k);
   const saved=await DB.get("settings","main");cache.settings={...DEFAULT_SETTINGS,...(saved?.value||{})};
   render();
 }
 async function persist(store,obj){await DB.put(store,obj);if(store!=="backups"&&cache.settings.autoBackup) await DB.autoBackup();await refresh();toast("Сохранено");}
 function projectName(pid){return cache.projects.find(x=>x.id===pid)?.name||"Удалённый объект";}
 function workerName(wid){return cache.workers.find(x=>x.id===wid)?.name||"Неизвестный работник";}
+function crewName(cid){return cache.crews.find(x=>x.id===cid)?.name||(cid?"Удалённая бригада":"Без бригады");}
+function workerDays(wid,from="0000-00",to="9999-99"){return cache.attendance.filter(a=>a.workerId===wid&&a.date>=from&&a.date<=to&&a.status==="Работал").length;}
+function attendanceStatusOptions(selected="Работал"){return ["Работал","Отсутствовал","Выходной","Больничный"].map(x=>`<option ${selected===x?"selected":""}>${x}</option>`).join("");}
 const SCAFFOLD_STAGE="Монтаж/демонтаж лесов";
 function stageArea(projectId,stage){return cache.worklogs.filter(w=>w.projectId===projectId&&w.stage===stage).reduce((s,w)=>s+num(w.area),0);}
 function projectFacadeProgress(projectId){
@@ -25,7 +28,7 @@ function stageSummary(projectId){
   return STAGES.map(stage=>({stage,area:stageArea(projectId,stage)})).filter(x=>x.area>0);
 }
 function activePage(p){page=p;$$(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===p));$(".sidebar").classList.remove("open");render();}
-function title(){return ({dashboard:"Обзор",projects:"Объекты",workers:"Работники",work:"Выполнение работ",payments:"Выплаты",reports:"Отчёты",backup:"Резервная копия"})[page]||"Обзор";}
+function title(){return ({dashboard:"Обзор",projects:"Объекты",workers:"Работники",crews:"Бригады",attendance:"Посещаемость",work:"Выполнение работ",payments:"Выплаты",reports:"Отчёты",backup:"Резервная копия"})[page]||"Обзор";}
 function totals(){
  const income=cache.projects.reduce((s,p)=>s+num(p.acceptedArea)*num(p.incomeRate??cache.settings.incomeRate),0);
  const accrued=cache.worklogs.reduce((s,w)=>s+w.amount,0);
@@ -34,7 +37,7 @@ function totals(){
 }
 function render(){
  $("#pageTitle").textContent=title();
- const views={dashboard:dashboard,projects:projects,workers:workers,work:workPage,payments:payments,reports:reports,backup:backup};
+ const views={dashboard:dashboard,projects:projects,workers:workers,crews:crewsPage,attendance:attendancePage,work:workPage,payments:payments,reports:reports,backup:backup};
  $("#content").innerHTML=views[page]();
  bindPage();
 }
@@ -73,7 +76,28 @@ function projects(){
 }
 function workers(){
  return `<div class="section-head"><div><h2>Команда</h2><p>Персональный учёт объёма, начислений и выплат</p></div><button class="btn" data-action="new-worker">+ Добавить работника</button></div>
- ${table(cache.workers.map(w=>({...w,area:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.area,0),accrued:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0),paid:cache.payments.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0)})),[["id","Работник",(_,r)=>`<button class="worker-link" data-view-worker="${r.id}">${esc(r.name)}</button>`],["role","Специальность"],["phone","Телефон"],["area","Объём",v=>v+" м²"],["accrued","Начислено",v=>money(v)],["paid","Выплачено",v=>money(v)],["id","Долг",(_,r)=>`<b>${money(r.accrued-r.paid)}</b>`],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-worker="${r.id}">Изменить</button><button class="btn danger small" data-delete-worker="${r.id}">Удалить</button></div>`]])}`;
+ ${table(cache.workers.map(w=>({...w,area:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.area,0),accrued:cache.worklogs.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0),paid:cache.payments.filter(x=>x.workerId===w.id).reduce((s,x)=>s+x.amount,0)})),[["id","Работник",(_,r)=>`<button class="worker-link" data-view-worker="${r.id}">${esc(r.name)}</button>`],["crewId","Бригада",v=>esc(crewName(v))],["role","Специальность"],["phone","Телефон"],["id","Дни",(_,r)=>workerDays(r.id)],["area","Объём",v=>v+" м²"],["accrued","Начислено",v=>money(v)],["paid","Выплачено",v=>money(v)],["id","Долг",(_,r)=>`<b>${money(r.accrued-r.paid)}</b>`],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-worker="${r.id}">Изменить</button><button class="btn danger small" data-delete-worker="${r.id}">Удалить</button></div>`]])}`;
+}
+function crewsPage(){
+ const rows=cache.crews.map(c=>({...c,people:cache.workers.filter(w=>w.crewId===c.id).length,days:cache.attendance.filter(a=>a.crewId===c.id&&a.status==="Работал").length}));
+ return `<div class="section-head"><div><h2>Бригады</h2><p>Создавай дополнительные бригады и распределяй работников между ними</p></div><button class="btn" data-action="new-crew">+ Добавить бригаду</button></div>
+ ${rows.length?table(rows,[["name","Название"],["foreman","Бригадир"],["people","Работников"],["days","Человеко-дней"],["id","Действия",(_,r)=>`<div class="actions"><button class="btn secondary small" data-edit-crew="${r.id}">Изменить</button><button class="btn danger small" data-delete-crew="${r.id}">Удалить</button></div>`]]):`<div class="card empty">Бригад пока нет. Создай первую бригаду, затем назначай работников через их карточки.</div>`}
+ <div class="hint" style="margin-top:14px">Перевод работника в другую бригаду не меняет прошлые записи посещаемости: история сохраняет бригаду, в которой человек был отмечен в тот день.</div>`;
+}
+function attendancePage(){
+ const month=(new Date()).toISOString().slice(0,7), crewFilter=$("#attendanceCrew")?.value||"all", monthFilter=$("#attendanceMonth")?.value||month;
+ const from=monthFilter+"-01",to=monthFilter+"-31";
+ const records=cache.attendance.filter(a=>a.date>=from&&a.date<=to&&(crewFilter==="all"||a.crewId===crewFilter)).sort((a,b)=>b.date.localeCompare(a.date));
+ const workerIds=new Set(crewFilter==="all"?cache.workers.filter(w=>w.active!==false).map(w=>w.id):[...cache.workers.filter(w=>w.crewId===crewFilter).map(w=>w.id),...records.map(a=>a.workerId)]);
+ const summary=[...workerIds].map(wid=>{const w=cache.workers.find(x=>x.id===wid);const own=records.filter(a=>a.workerId===wid);return {name:w?.name||"Удалённый работник",crew:crewFilter==="all"?crewName(w?.crewId):crewName(crewFilter),days:own.filter(a=>a.status==="Работал").length,absent:own.filter(a=>a.status==="Отсутствовал").length};});
+ const workers=[...workerIds];
+ return `<div class="section-head"><div><h2>Посещаемость</h2><p>Отмечай присутствие каждый день и смотри, сколько дней отработал каждый человек</p></div><button class="btn" data-action="mark-attendance">+ Отметить день</button></div>
+ <div class="filters" style="margin-bottom:14px"><select id="attendanceCrew"><option value="all" ${crewFilter==="all"?"selected":""}>Все бригады</option>${cache.crews.map(c=>`<option value="${c.id}" ${crewFilter===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select><input id="attendanceMonth" type="month" value="${monthFilter}"></div>
+ <div class="grid stats">${stat("РАБОТНИКОВ",workers.length,"В выбранной бригаде")}${stat("ОТРАБОТАНО ДНЕЙ",summary.reduce((s,x)=>s+x.days,0),"Сумма по всем работникам")}${stat("ОТСУТСТВИЙ",summary.reduce((s,x)=>s+x.absent,0),"За выбранный месяц")}${stat("ОТМЕТОК",records.length,"Записей за месяц")}</div>
+ <div class="section-head"><div><h2>Итоги по работникам</h2><p>${esc(monthFilter)} · рабочие дни и отсутствия</p></div></div>
+ ${table(summary,[["name","Работник"],["crew","Бригада"],["days","Отработал, дней"],["absent","Отсутствовал, дней"]])}
+ <div class="section-head"><div><h2>История отметок</h2><p>Сохранённые записи посещаемости</p></div><button class="btn secondary small" data-action="export-attendance">Экспорт CSV</button></div>
+ ${table(records.map(a=>({...a,worker:workerName(a.workerId),crew:a.crewName||crewName(a.crewId)})),[["date","Дата"],["worker","Работник"],["crew","Бригада"],["status","Статус"],["id","Действия",(_,r)=>`<button class="btn danger small" data-delete-attendance="${r.id}">Удалить</button>`]])}`;
 }
 function workPage(){
  return `<div class="section-head"><div><h2>Журнал выполнения</h2><p>Каждая запись создаёт начисление конкретному работнику</p></div><button class="btn" data-action="new-work">+ Внести работу</button></div>
@@ -114,8 +138,20 @@ async function formProject(old){
  $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await persist("projects",{id:old?.id||id(),name:f.get("name").trim(),address:f.get("address"),area:num(f.get("area")),acceptedArea:num(f.get("acceptedArea")),startDate:f.get("startDate"),status:f.get("status"),incomeRate:num(f.get("incomeRate"))});closeModal();};
 }
 async function formWorker(old){
- modal(old?"Изменить работника":"Новый работник",`<div class="form-grid">${field("ФИО *","name",old?.name||"")}${field("Телефон","phone",old?.phone||"")}${field("Специальность","role",old?.role||"Мастер")}${field("Индивидуальная ставка, MDL/м²","rate",old?.rate??cache.settings.crewRate,"number",'min="0" step="0.01"')}<div class="field full"><label>Комментарий</label><input name="note" value="${esc(old?.note||"")}"></div></div>`);
- $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await persist("workers",{id:old?.id||id(),name:f.get("name").trim(),phone:f.get("phone"),role:f.get("role"),rate:num(f.get("rate")),note:f.get("note"),active:true});closeModal();};
+ modal(old?"Изменить работника":"Новый работник",`<div class="form-grid">${field("ФИО *","name",old?.name||"")}${field("Телефон","phone",old?.phone||"")}${field("Специальность","role",old?.role||"Мастер")}<div class="field"><label>Бригада</label><select name="crewId"><option value="">Без бригады</option>${cache.crews.map(c=>`<option value="${c.id}" ${old?.crewId===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div>${field("Индивидуальная ставка, MDL/м²","rate",old?.rate??cache.settings.crewRate,"number",'min="0" step="0.01"')}<div class="field full"><label>Комментарий</label><input name="note" value="${esc(old?.note||"")}"></div></div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await persist("workers",{id:old?.id||id(),name:f.get("name").trim(),phone:f.get("phone"),role:f.get("role"),crewId:f.get("crewId")||null,rate:num(f.get("rate")),note:f.get("note"),active:true});closeModal();};
+}
+async function formCrew(old){
+ modal(old?"Изменить бригаду":"Новая бригада",`<div class="form-grid">${field("Название бригады *","name",old?.name||"Бригада №"+(cache.crews.length+1))}${field("Бригадир","foreman",old?.foreman||"")}</div>`);
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);await persist("crews",{id:old?.id||id(),name:f.get("name").trim(),foreman:f.get("foreman").trim(),active:true});closeModal();};
+}
+async function formAttendance(){
+ if(!cache.workers.length){toast("Сначала добавь работников");return;}
+ const crewOptions=cache.crews.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+ modal("Отметить посещаемость",`<div class="form-grid"><div class="field"><label>Дата</label><input name="date" type="date" value="${today()}" required></div><div class="field"><label>Бригада</label><select name="crewId" id="markCrew"><option value="all">Все работники</option>${crewOptions}</select></div></div><div class="hint" style="margin:12px 0">Выбери статус каждому работнику. Если на эту дату отметка уже существует, она будет обновлена, а не продублирована.</div><div id="attendanceMarkRows"></div>`);
+ const draw=()=>{const cid=$("#markCrew").value;const list=cache.workers.filter(w=>cid==="all"?(!!w.active||w.active===undefined):w.crewId===cid);$("#attendanceMarkRows").innerHTML=list.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Работник</th><th>Статус</th></tr></thead><tbody>${list.map(w=>{const existing=cache.attendance.find(a=>a.workerId===w.id&&a.date===$("#modalForm [name=date]").value);return `<tr><td>${esc(w.name)}<div class="stat-note">${esc(crewName(w.crewId))}</div></td><td><select name="status_${w.id}">${attendanceStatusOptions(existing?.status||"Работал")}</select></td></tr>`}).join("")}</tbody></table></div>`:`<div class="empty">В выбранной бригаде пока нет работников.</div>`;};
+ $("#markCrew").onchange=draw;$("#modalForm [name=date]").onchange=draw;draw();
+ $("#modalForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),date=f.get("date"),cid=f.get("crewId");const list=cache.workers.filter(w=>cid==="all"?(!!w.active||w.active===undefined):w.crewId===cid);for(const w of list){const status=f.get("status_"+w.id);if(!status)continue;const existing=cache.attendance.find(a=>a.workerId===w.id&&a.date===date);await DB.put("attendance",{id:existing?.id||id(),date,workerId:w.id,crewId:w.crewId||null,crewName:crewName(w.crewId),status});}if(cache.settings.autoBackup)await DB.autoBackup();closeModal();await refresh();toast("Посещаемость сохранена");};
 }
 async function formWork(){
  if(!cache.projects.length||!cache.workers.length){toast("Сначала добавь объект и работника");return;}
@@ -129,7 +165,7 @@ function viewWorker(workerId){
   const accrued=logs.reduce((sum,w)=>sum+num(w.amount),0),paid=paymentsList.reduce((sum,p)=>sum+num(p.amount),0);
   const workRows=logs.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Дата</th><th>Объект</th><th>Этап</th><th>М²</th><th>Ставка</th><th>Начислено</th></tr></thead><tbody>${logs.map(w=>`<tr><td>${esc(w.date||"—")}</td><td>${esc(projectName(w.projectId))}</td><td>${esc(w.stage)}</td><td>${num(w.area)}</td><td>${money(w.rate)}</td><td><b>${money(w.amount)}</b></td></tr>`).join("")}</tbody></table></div>`:`<div class="empty">Выполненных работ пока нет.</div>`;
   const paymentRows=paymentsList.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Дата</th><th>Сумма</th><th>Комментарий</th></tr></thead><tbody>${paymentsList.map(p=>`<tr><td>${esc(p.date||"—")}</td><td><b>${money(p.amount)}</b></td><td>${esc(p.note||"—")}</td></tr>`).join("")}</tbody></table></div>`:`<div class="empty">Выплат пока нет.</div>`;
-  modal(`История работника: ${esc(worker.name)}`,`<div class="grid stats worker-stats">${stat("НАЧИСЛЕНО",money(accrued),`${logs.length} записей работ`)}${stat("ВЫПЛАЧЕНО",money(paid),`${paymentsList.length} выплат`)}${stat("ОСТАТОК",money(accrued-paid),"Начислено минус выплачено",accrued-paid>=0?"green":"red")}${stat("ОБЪЁМ ЗАПИСЕЙ",logs.reduce((sum,w)=>sum+num(w.area),0).toLocaleString("ru-RU")+" м²","Сумма объёмов по этапам")}</div><h3>Выполненные работы</h3>${workRows}<h3 style="margin-top:22px">История выплат и авансов</h3>${paymentRows}`);
+  modal(`История работника: ${esc(worker.name)}`,`<div class="grid stats worker-stats">${stat("НАЧИСЛЕНО",money(accrued),`${logs.length} записей работ`)}${stat("ВЫПЛАЧЕНО",money(paid),`${paymentsList.length} выплат`)}${stat("ОСТАТОК",money(accrued-paid),"Начислено минус выплачено",accrued-paid>=0?"green":"red")}${stat("ОТРАБОТАНО ДНЕЙ",workerDays(workerId),"По журналу посещаемости")}${stat("ОБЪЁМ ЗАПИСЕЙ",logs.reduce((sum,w)=>sum+num(w.area),0).toLocaleString("ru-RU")+" м²","Сумма объёмов по этапам")}</div><h3>Выполненные работы</h3>${workRows}<h3 style="margin-top:22px">История выплат и авансов</h3>${paymentRows}`);
 }
 async function formPayment(){
  if(!cache.workers.length){toast("Сначала добавь работника");return;}
@@ -153,17 +189,26 @@ function exportCSV(){
  const csv="\uFEFF"+rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\n");
  download("facade-work-report-"+today()+".csv",new Blob([csv],{type:"text/csv;charset=utf-8"}));
 }
+function exportAttendanceCSV(){
+ const rows=[["Дата","Бригада","Работник","Статус"],...cache.attendance.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(a=>[a.date,a.crewName||crewName(a.crewId),workerName(a.workerId),a.status])];
+ const csv="\uFEFF"+rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\n");
+ download("facade-attendance-"+today()+".csv",new Blob([csv],{type:"text/csv;charset=utf-8"}));
+}
 function bindPage(){
  $$("[data-page]").forEach(b=>b.onclick=()=>activePage(b.dataset.page));
  $$("[data-action]").forEach(b=>b.onclick=async()=>{
   const a=b.dataset.action;
-  if(a==="new-project")formProject();if(a==="new-worker")formWorker();if(a==="new-work")formWork();if(a==="new-payment")formPayment();if(a==="settings")formSettings();if(a==="export-json")exportJSON();if(a==="import-json")$("#importFile").click();if(a==="export-csv")exportCSV();
+  if(a==="new-project")formProject();if(a==="new-worker")formWorker();if(a==="new-crew")formCrew();if(a==="mark-attendance")formAttendance();if(a==="export-attendance")exportAttendanceCSV();if(a==="new-work")formWork();if(a==="new-payment")formPayment();if(a==="settings")formSettings();if(a==="export-json")exportJSON();if(a==="import-json")$("#importFile").click();if(a==="export-csv")exportCSV();
  });
  $$("[data-edit-project]").forEach(b=>b.onclick=()=>formProject(cache.projects.find(x=>x.id===b.dataset.editProject)));
- $$("[data-edit-worker]").forEach(b=>b.onclick=()=>formWorker(cache.workers.find(x=>x.id===b.dataset.editWorker)));
+ $$ ("[data-edit-worker]").forEach(b=>b.onclick=()=>formWorker(cache.workers.find(x=>x.id===b.dataset.editWorker)));
+ $$ ("[data-edit-crew]").forEach(b=>b.onclick=()=>formCrew(cache.crews.find(x=>x.id===b.dataset.editCrew)));
+ $$ ("[data-delete-crew]").forEach(b=>b.onclick=async()=>{const cid=b.dataset.deleteCrew;if(cache.workers.some(w=>w.crewId===cid)){toast("Сначала переведи работников в другую бригаду");return;}if(cache.attendance.some(a=>a.crewId===cid)){toast("У бригады есть история посещаемости. Оставь её для сохранения истории.");return;}if(confirm("Удалить бригаду?")){await DB.remove("crews",cid);await refresh();}});
+ $$ ("[data-delete-attendance]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить отметку посещаемости?")){await DB.remove("attendance",b.dataset.deleteAttendance);await refresh();}});
+ const af=$("#attendanceCrew"),am=$("#attendanceMonth");if(af)af.onchange=()=>render();if(am)am.onchange=()=>render();
  $$("[data-view-worker]").forEach(b=>b.onclick=()=>viewWorker(b.dataset.viewWorker));
  $$("[data-delete-project]").forEach(b=>b.onclick=async()=>{const pid=b.dataset.deleteProject;if(cache.worklogs.some(w=>w.projectId===pid)&&!confirm("У объекта есть работы. Удалить объект и связанные записи?"))return;if(!confirm("Удалить объект?"))return;for(const w of cache.worklogs.filter(x=>x.projectId===pid))await DB.remove("worklogs",w.id);await DB.remove("projects",pid);await refresh();});
- $$("[data-delete-worker]").forEach(b=>b.onclick=async()=>{const wid=b.dataset.deleteWorker;if(cache.worklogs.some(w=>w.workerId===wid)||cache.payments.some(p=>p.workerId===wid)){toast("Нельзя удалить работника с историей. Измени имя или оставь карточку.");return;}if(confirm("Удалить работника?")){await DB.remove("workers",wid);await refresh();}});
+ $$("[data-delete-worker]").forEach(b=>b.onclick=async()=>{const wid=b.dataset.deleteWorker;if(cache.worklogs.some(w=>w.workerId===wid)||cache.payments.some(p=>p.workerId===wid)||cache.attendance.some(a=>a.workerId===wid)){toast("Нельзя удалить работника с историей работ, выплат или посещаемости. Измени имя или оставь карточку.");return;}if(confirm("Удалить работника?")){await DB.remove("workers",wid);await refresh();}});
  $$("[data-delete-work]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить запись и отменить начисление?")){await DB.remove("worklogs",b.dataset.deleteWork);await refresh();}});
  $$("[data-delete-payment]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить запись о выплате?")){await DB.remove("payments",b.dataset.deletePayment);await refresh();}});
  const imp=$("#importFile");if(imp)imp.onchange=async()=>{try{if(imp.files[0])await importJSON(imp.files[0]);}catch(e){alert("Ошибка импорта: "+e.message);}finally{imp.value="";}};
